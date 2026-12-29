@@ -366,12 +366,40 @@ def _check_output(parser, option, target):
         parser.error(f"{option} parent directory must exist", _PATH)
 
 
+def _pin_bytes(pins):
+    return "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+
+
 def _write_pins(target, pins):
-    data = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+    data = _pin_bytes(pins)
     # Create exclusively even if a file appeared after the candidate preflight.
     with target.open("xb") as stream:
         stream.write(data)
     return hashlib.sha256(data).hexdigest()
+
+
+def _normalize(parser, args, extra):
+    """Rewrite one flat snapshot without executing anything."""
+    if extra:
+        parser.error("unexpected test arguments")
+    if args.output is not None:
+        _check_output(parser, "--output", args.output)
+    snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "flat")
+    if args.output is not None:
+        digest = _write_pins(args.output, snapshot.pins)
+        print(f"Exported {len(snapshot.pins)} pins to {args.output}")
+        print(f"Snapshot SHA-256: {digest}")
+        return 0
+    data = _pin_bytes(snapshot.pins)
+    stream = getattr(sys.stdout, "buffer", None)
+    if stream is None:
+        sys.stdout.write(data.decode("utf-8"))
+    else:
+        # Bytes, because Windows text output would turn LF into CRLF.
+        sys.stdout.flush()
+        stream.write(data)
+        stream.flush()
+    return 0
 
 
 def main(argv=None):
@@ -483,6 +511,10 @@ def _run(argv):
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
     p.add_argument("snapshot", help="uv lock to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    p = sub.add_parser("normalize", help="write flat pins sorted by canonical name without running probes")
+    p.add_argument("snapshot", help="flat snapshot to read, regardless of filename; use - for stdin")
+    p.add_argument("-o", "--output", type=Path, metavar="FILE",
+                   help="new flat snapshot file (default: write the pins to stdout)")
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
     p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
@@ -543,6 +575,8 @@ def _run(argv):
             return _check_wheelhouse(parser, args, extra)
         if args.mode == "validate":
             return _validate_one(parser, args, extra)
+        if args.mode == "normalize":
+            return _normalize(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
