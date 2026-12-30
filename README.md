@@ -211,6 +211,17 @@ compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
 
+Add `--check-tags` to require at least one wheel per pin whose interpreter,
+ABI and platform tags match the Python running DepBisect. To check a specific
+trusted environment, run its `python -m depbisect check-wheelhouse good.txt
+bad.txt --wheelhouse ./wheels --check-tags`. A compressed tag such as
+`py2.py3-none-any` matches if any of its alternatives is supported.
+
+With this option, exit 1 also covers pins with only incompatible wheels.
+JSON keeps all matching filenames in `wheels`, adds `compatible_wheels` per
+pin and lists `incompatible` pins separately from `missing` pins. Tag checks
+do not inspect wheel contents or verify that installation will succeed.
+
 You can opt into network-backed package installation with `--allow-index`;
 default installation is offline and only prebuilt wheels are accepted.
 `--json` emits trials, result, source snapshot SHA-256 hashes, package counts,

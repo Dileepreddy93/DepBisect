@@ -346,7 +346,7 @@ def _check_wheelhouse(parser, args, extra):
     good, _ = _load_cli_snapshot(parser, args.good, good_format)
     bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
     validate_pair(good, bad)
-    report = inventory(good.pins, bad.pins, args.wheelhouse)
+    report = inventory(good.pins, bad.pins, args.wheelhouse, check_tags=args.check_tags)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -354,9 +354,11 @@ def _check_wheelhouse(parser, args, extra):
         print(f"Required: {len(report['required'])}; missing: {len(report['missing'])}")
         for entry in report["missing"]:
             print(f"{entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
+        for entry in report.get("incompatible", []):
+            print(f"Incompatible: {entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
         if report["ignored_wheel_filenames"]:
             print(f"Ignored wheel filenames: {len(report['ignored_wheel_filenames'])}")
-    return 1 if report["missing"] else 0
+    return 1 if report["missing"] or report.get("incompatible") else 0
 
 
 def _check_output(parser, option, target):
@@ -511,6 +513,8 @@ def _run(argv):
     p.add_argument("good", help="known-good snapshot; use - for stdin")
     p.add_argument("bad", help="known-bad snapshot; use - for stdin")
     p.add_argument("--wheelhouse", type=Path, required=True)
+    p.add_argument("--check-tags", action="store_true",
+                   help="require a wheel with compatible filename tags for the running Python")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
     p.add_argument("--good-format", choices=INPUT_FORMATS)
     p.add_argument("--bad-format", choices=INPUT_FORMATS)
