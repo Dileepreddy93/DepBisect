@@ -1,4 +1,7 @@
-"""Filename-only inventory of local wheels; no archive reads or execution."""
+"""Static inventory and optional byte integrity checks for local wheels."""
+import hashlib
+import os
+import stat
 
 
 def inventory(good, bad, directory, *, check_tags=False):
@@ -53,3 +56,59 @@ def inventory(good, bad, directory, *, check_tags=False):
         report["incompatible"] = [entry for entry in entries if entry["wheels"] and not entry["compatible_wheels"]]
         report["note"] = "Checked filename tags for the running Python only. Wheel contents and integrity are unverified."
     return report
+
+
+def _wheel_sha256(path):
+    digest = hashlib.sha256()
+    try:
+        # Recheck the opened descriptor: a wheel may have been replaced
+        # since inventory. O_NONBLOCK (where supported) avoids opening a
+        # substituted FIFO blocking the process before the regular-file test.
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a regular file")
+            while chunk := os.read(fd, 1024 * 1024):
+                digest.update(chunk)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise OSError(f"could not hash local wheel {path.name!r}") from None
+    return digest.hexdigest()
+
+
+def verify_hashes(report, good, bad, directory):
+    """Check exact lock filenames, per snapshot, without opening wheel archives."""
+    if any(snapshot.wheel_hashes is None for snapshot in (good, bad)):
+        raise ValueError("--verify-hashes requires two supported uv locks")
+    digests = {}
+    checks = []
+    for side, snapshot in (("good", good), ("bad", bad)):
+        for entry in report["required"]:
+            if side not in entry["snapshots"]:
+                continue
+            # Never construct a local path from lock metadata. Only filenames
+            # already found by inventory for the matching package/version.
+            available = set(entry["wheels"])
+            artifacts = []
+            for filename, expected in sorted(set(snapshot.wheel_hashes[entry["name"]])):
+                artifact = {"filename": filename, "expected_sha256": expected, "status": "MISSING"}
+                if filename in available:
+                    if filename not in digests:
+                        digests[filename] = _wheel_sha256(directory / filename)
+                    actual = digests[filename]
+                    artifact["actual_sha256"] = actual
+                    artifact["status"] = "MATCH" if actual == expected else "MISMATCH"
+                artifacts.append(artifact)
+            # Alternatives need not all be present, but an altered local
+            # locked artifact is an integrity failure even if another matches.
+            statuses = {artifact["status"] for artifact in artifacts}
+            if "MISMATCH" in statuses:
+                status = "MISMATCH"
+            else:
+                status = "MATCH" if "MATCH" in statuses else "MISSING"
+            checks.append({"snapshot": side, "name": entry["name"], "version": snapshot.pins[entry["name"]],
+                           "status": status, "artifacts": artifacts})
+    return {"packages": checks, "verified": all(check["status"] == "MATCH" for check in checks),
+            "note": "Byte comparison against exact locked wheel filenames only; compatibility and authenticity are not verified."}
