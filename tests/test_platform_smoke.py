@@ -6,9 +6,41 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 
 
 class PlatformSmoke(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows executable lookup ignores cwd")
+    def test_relative_executable_runs_from_copied_project_root(self):
+        with tempfile.TemporaryDirectory(prefix="depbisect smoke ") as directory:
+            root = Path(directory)
+            project = root / "sample project"
+            project.mkdir()
+            snapshot = root / "empty.txt"
+            snapshot.touch()
+            wheels = root / "wheels"
+            wheels.mkdir()
+            # Give the fixture a real Windows executable without building or downloading one.
+            venv.EnvBuilder(with_pip=False).create(project / "test tools")
+            executable = Path("test tools/Scripts/python.exe")
+            (project / "check.py").write_text(
+                "from pathlib import Path\n"
+                "import sys\n"
+                "assert Path(sys.executable).samefile('test tools/Scripts/python.exe')\n"
+                "assert sys.argv[1:] == ['two words', 'a&b']\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "depbisect", "probe", str(snapshot),
+                 "--project", str(project), "--wheelhouse", str(wheels),
+                 "--execute", "--json", "--timeout", "120",
+                 "--test", str(executable), "check.py", "two words", "a&b"],
+                cwd=Path(__file__).resolve().parents[1],
+                text=True, capture_output=True, timeout=180, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "PASS")
+
     def test_probe_with_spaces_and_selected_interpreter(self):
         with tempfile.TemporaryDirectory(prefix="depbisect smoke ") as directory:
             root = Path(directory)
