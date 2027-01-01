@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from depbisect import lockfiles
 from depbisect.__main__ import main
 from depbisect.core import Outcome
 
@@ -115,6 +116,9 @@ class JsonErrorTests(unittest.TestCase):
 
     def test_static_commands_report_invalid_input_as_json(self):
         for label, category, text, argv in self.static_cases():
+            # Without tomllib (Python 3.10), uv.lock is rejected before paths are checked.
+            if not lockfiles.tomllib and argv[0] in ("export-pins", "explain") and category != "usage":
+                continue
             with self.subTest(label):
                 code, stdout, stderr, _ = self.run_main(*self.with_flag(argv))
                 self.assertEqual((code, stderr), (2, ""))
@@ -135,6 +139,8 @@ class JsonErrorTests(unittest.TestCase):
                 plain = self.run_main(*argv)
                 self.assertEqual(plain[0], 0)
                 self.assertEqual(self.run_main(*self.with_flag(argv)), plain)
+        if not lockfiles.tomllib:
+            return  # uv.lock parsing requires Python 3.11+
         plain_out, flag_out = self.root / "plain.txt", self.root / "flag.txt"
         plain = self.run_main("export-pins", str(LOCK), "-o", str(plain_out))
         self.assertEqual(plain[0], 0)
