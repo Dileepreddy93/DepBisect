@@ -308,7 +308,6 @@ class Runner:
                 # Windows resolves a relative executable from the caller, ignoring cwd.
                 if (
                     os.name == "nt"
-                    and self.project_subdir is not None
                     and os.path.dirname(command[0])
                     and not pathlib.Path(command[0]).anchor
                 ):
