@@ -83,6 +83,13 @@ def _exit_policy(args):
 def _next_step(result, *, scoped=False, time_exhausted=False):
     if time_exhausted and result.status in ("PARTIAL", "BASELINE_NOT_PASSING", "REGRESSION_NOT_REPRODUCED"):
         return "Search stopped at the time budget; increase --time-budget or lower --repeats. Inspect any UNKNOWN trials."
+    if result.masked_scan and result.status == "REGRESSION_NOT_REPRODUCED":
+        scan = result.masked_scan
+        if scan.stop_reason == "BUDGET_EXHAUSTED":
+            return "Some subsets were not tested. Increase --budget or lower --repeats."
+        if scan.unknown:
+            return "Inspect UNKNOWN subsets before concluding that all combinations passed."
+        return "Every tested combination of the selected changes passed. Check the test and scope."
     if scoped and result.status == "REGRESSION_NOT_REPRODUCED":
         if result.boundary_evidence == "NOT_ATTEMPTED":
             return "The selected changes were not attempted. Increase --budget or lower --repeats."
@@ -530,6 +537,8 @@ def _run(argv):
                            help="override --input-format for the known-good snapshot")
             p.add_argument("--bad-format", choices=INPUT_FORMATS,
                            help="override --input-format for the known-bad snapshot")
+            p.add_argument("--edges", action="store_true",
+                           help="compare parent-child relationships between two uv locks")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
@@ -552,8 +561,11 @@ def _run(argv):
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--time-budget", type=float, metavar="SECONDS",
                            help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
-            p.add_argument("--find-disjoint", action="store_true",
-                           help="search residual changes for additional failing groups under the same budgets")
+            search = p.add_mutually_exclusive_group()
+            search.add_argument("--scan-masked", action="store_true",
+                                help="test proper subsets when the selected update passes, within the same budgets")
+            search.add_argument("--find-disjoint", action="store_true",
+                                help="search residual changes for additional failing groups under the same budgets")
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
@@ -620,6 +632,8 @@ def _run(argv):
     p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
                    help="omit this package from the captured pins (repeatable)")
     args = parser.parse_args(argv)
+    if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
+        parser.error("--edges cannot be combined with --detailed or --pep440")
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
     if args.mode == "capture":
@@ -675,7 +689,9 @@ def _run(argv):
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
-        if args.mode == "diff" and args.detailed:
+        if args.mode == "diff" and args.edges:
+            changes = good_snapshot.edge_diff(bad_snapshot)
+        elif args.mode == "diff" and args.detailed:
             changes = good_snapshot.detailed_diff(bad_snapshot)
         else:
             changes = diff(good, bad)
@@ -688,7 +704,8 @@ def _run(argv):
                 _emit_report(args, [asdict(c) for c in changes])
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
-                print("\n".join(map(str, changes)) or "No dependency changes")
+                empty = "No dependency edge changes" if args.edges else "No dependency changes"
+                print("\n".join(map(str, changes)) or empty)
             return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
         scope = None
@@ -711,9 +728,11 @@ def _run(argv):
             runner.deadline = deadline
         probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats,
-                         find_disjoint=args.find_disjoint, **deadline_options)
+                         find_disjoint=args.find_disjoint, scan_masked=args.scan_masked, **deadline_options)
         time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        if result.masked_scan is None:
+            report.pop("masked_scan")
         if not args.find_disjoint:
             report.pop("disjoint_search", None)
         else:
@@ -799,6 +818,10 @@ def _run(argv):
                 print(f"Search time: {report['summary']['search_elapsed_seconds']:.2f}s / {args.time_budget:g}s ({state})")
             if result.boundary_evidence:
                 print(f"Boundary evidence: {result.boundary_evidence}")
+            if result.masked_scan:
+                scan = result.masked_scan
+                print(f"Masked scan: selected update passed | subsets attempted: {scan.attempted}"
+                      f" | UNKNOWN: {scan.unknown} | {scan.stop_reason}")
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )

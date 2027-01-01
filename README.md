@@ -392,6 +392,40 @@ Groups skipped for lack of budget have no entry in `repeated_candidates`.
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
 
+### Find failures hidden by a passing update
+
+Suppose upgrading A and B together breaks the test, but upgrading C as
+well fixes it. The baseline and the full update both pass. By default
+DepBisect stops there with `REGRESSION_NOT_REPRODUCED`. To explore
+intermediate upgrades, opt in with:
+
+```bash
+python -m depbisect bisect good.txt bad.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --scan-masked --budget 32 --json --test python test_regression.py
+```
+
+Only a passing baseline and a **passing** selected update trigger the
+scan. A failing update follows the usual reduction path. An UNKNOWN
+update does not establish a pass. With `--include`, only the selected
+changes participate. Use `--find-disjoint` separately.
+
+The scan tries nonempty proper subsets in increasing size, in change
+order within each size. It stops at the first reproducible failure and
+reuses earlier observations to check each single removal. In the example
+it probes the baseline, ABC, A, B, C, then AB. If A and B individually
+pass, AB is `FOUND`. If either was UNKNOWN, AB is `PARTIAL`.
+`--write-candidate` exports the failing subset with C at its old version.
+
+There can be exponentially many subsets. All probes share the original
+`--budget`, `--time-budget` and `--repeats` rules, including the two
+boundary checks. When scanning, `boundary_evidence` describes the passing
+selected update. JSON adds `masked_scan` with counts of proper subsets
+`attempted` and `unknown` (including interrupted repetitions), and a
+`stop_reason` of `FAILURE_FOUND`, `BUDGET_EXHAUSTED`,
+`TIME_BUDGET_EXHAUSTED` or `ALL_SUBSETS_TESTED`. Without a failure the
+status stays `REGRESSION_NOT_REPRODUCED` (exit 2). Only
+`ALL_SUBSETS_TESTED` with zero UNKNOWNs and no failure means every
+combination in scope passed this test.
+
 ### Additional disjoint failure groups
 
 Pass `--find-disjoint` to bisect to search for additional independent
@@ -602,6 +636,28 @@ at the same version, for example `helper: 2 -> 2 [transitive -> direct]`.
 Flat pins have an `unknown` role, so a comparison involving a flat file only
 reports pin changes. Detailed JSON adds `before_role` and `after_role` to
 each change. Without `--detailed`, the output stays the same.
+
+Use `diff --edges` to see when a different package starts pulling in a
+dependency, even if every version and direct or transitive role stays the same.
+
+```bash
+python -m depbisect diff old.uv.lock new.uv.lock --edges --json --fail-on-changes
+```
+
+For example, if `lib-x` moves from `a` to `b`, the result is:
+
+```json
+[
+  {"parent": "a", "child": "lib-x", "change": "removed"},
+  {"parent": "b", "child": "lib-x", "change": "added"}
+]
+```
+
+Text output uses `- a -> lib-x` and `+ b -> lib-x`. Edges include the virtual
+root and are sorted by normalized parent and child. The comparison reads
+two supported uv locks without resolving or installing anything. Flat pins
+have no edges. Version-only changes are ignored, so `--fail-on-changes` exits
+1 only for edge changes in this mode. Use `--detailed` or `--pep440` separately.
 
 Use `diff --fail-on-changes` in CI when snapshots must match. It exits 0
 for identical snapshots, 1 for differences, or 2 for invalid input. With
