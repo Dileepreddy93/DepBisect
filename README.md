@@ -711,6 +711,13 @@ normalized name. Paths never repeat a package, even in cycles. A direct
 dependency can also appear through other parents. The command exits with
 code 0 on success and 2 for an absent dependency or invalid lock.
 
+Use `--json` for a normalized `target`, the root project (`root`), and the same
+ordered `paths` as arrays of package names:
+
+```bash
+python -m depbisect explain tests/fixtures/good.uv.lock idna --json
+```
+
 ### Reproduce a real-package behavior change
 
 The checked-in fixtures are uv 0.13.15 lockfiles generated from public PyPI
