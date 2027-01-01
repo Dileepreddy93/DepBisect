@@ -129,7 +129,13 @@ This reads installed distribution metadata without importing the packages.
 It writes sorted, normalized names and preserves the recorded version spelling.
 Duplicate normalized names or invalid flat pins stop capture before any pins
 are printed. Check the exit status before using the file. Inspect the result
-for tooling such as pip and DepBisect itself. Flat pins do not record the
+for tooling such as pip and DepBisect itself. To leave named bootstrap
+packages out of the pins, repeat `--exclude NAME`, for example
+`python -m depbisect capture --exclude pip --exclude setuptools > good.txt`.
+Names are matched after the same normalization as captured pins, so spelling
+and case differences do not matter, and excluding a package that is not
+installed changes nothing. Without `--exclude`, every captured distribution
+is listed, including pip, setuptools and wheel. Flat pins do not record the
 interpreter, platform, package sources, editable paths, hashes or build options.
 
 ## Real project
@@ -172,6 +178,9 @@ path such as `--python /opt/python3.12/bin/python` before `--test` on
 `probe` or `bisect`. Use `--test python` to run the environment's Python.
 DepBisect checks the executable after `--execute` and reports the selected
 runtime in `--json`. It never downloads Python or searches `PATH` for it.
+The interpreter needs the `venv` and `ensurepip` modules. If either is missing,
+DepBisect stops before the first probe. Debian and Ubuntu ship `ensurepip` in
+the separate `python3-venv` package.
 
 For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
 If that directory is inside `--project`, each temporary project copy skips
@@ -184,6 +193,13 @@ Include pytest itself in your snapshots if needed. The tested command receives
 exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
 errors unrelated to the regression.
+
+Probes are unattended: pip and the test command get an empty standard input,
+even if you run DepBisect in a terminal or pipe a snapshot into it. A command
+that waits for an answer reads end-of-file at once instead of blocking until
+`--timeout`. An unhandled `EOFError` in a Python test exits with 1 and so counts
+as a regression. If your test needs input, supply it inside the project, for
+example from a file.
 
 A test wrapper with a different exit convention can use `--pass-codes 0,5`
 and `--fail-codes 2` with either `probe` or `bisect`. Each comma-separated
@@ -211,6 +227,43 @@ compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
 
+Add `--report-unused` to list valid wheel filenames that neither snapshot
+requires, such as stale artifacts left in the local wheelhouse:
+
+```bash
+depbisect check-wheelhouse good.txt bad.txt --wheelhouse ./wheels --report-unused --json
+```
+
+The opt-in `unused_wheel_filenames` field is sorted and kept separate from
+`ignored_wheel_filenames`, which holds invalid wheel names and non-regular
+entries. Unused wheels are only reported: they are never modified, moved or
+deleted, and they do not change the exit code. The default JSON schema is
+unchanged when the option is omitted.
+
+When both snapshots are supported uv locks, optionally compare local wheel
+bytes against their recorded SHA-256 digests:
+
+```bash
+depbisect check-wheelhouse good.uv.lock bad.uv.lock --wheelhouse ./wheels --verify-hashes --json
+```
+
+The opt-in check streams bytes only from matching local wheel filenames. It
+checks exact locked artifact names for each snapshot independently; unrelated
+files and equivalent-version filenames not recorded in that lock are not
+verified. As with filename inventory, regular-file symlinks in the explicitly
+selected trusted wheelhouse are followed. Each required package must have at least one matching locked
+alternative. An absent alternative is reported but is not a failure if another
+locked alternative matches; a local locked filename with altered bytes is
+a failure even if another alternative matches. The `integrity` JSON field
+contains per-snapshot package and artifact statuses (`MATCH`, `MISSING`,
+`MISMATCH`), expected digests, and actual digests for checked files. The exit
+code is 1 for missing required artifacts or mismatched bytes, 2 for input/read
+errors, and 0 when every package passes. Without `--verify-hashes`, the
+filename-only behavior and JSON schema are unchanged. This is a static
+comparison to the supplied locks, not proof of wheel compatibility, lock
+authenticity, or successful installation. No wheels are downloaded, extracted,
+installed or executed.
+
 You can opt into network-backed package installation with `--allow-index`;
 default installation is offline and only prebuilt wheels are accepted.
 `--json` emits trials, result, source snapshot SHA-256 hashes, package counts,
@@ -228,8 +281,13 @@ skipped for lack of budget add no trials or time.
 into `setup` (project copy and fresh venv), `install`, `dependency_check` and
 `test`. A phase that times out or fails is included with the time it took.
 Phases that were not reached are left out, and so is `install` when a snapshot
-has no pins. The parts add up to slightly less than `duration_seconds`, which
-also covers removing the temporary directory.
+has no pins.
+
+`bisect` prints the totals by phase and includes them in
+`summary.total_phase_seconds` in JSON. Each executed repeat counts once.
+A measured zero is included, while a phase no probe reached is absent.
+The phase totals exclude cleanup and other probe overhead, so their sum can
+be less than `summary.total_probe_seconds`.
 
 ### Normalize flat pins
 
@@ -555,6 +613,11 @@ project** using the public PyPI registry. It requires a complete reachable
 dependency graph, one exact version per package, universal Python wheels
 (`py3-none-any` or `py2.py3-none-any`), and a simple Python lower bound
 (`>=3.11`, optionally with an upper bound, e.g. `>=3.11,<3.14`).
+If provided, a wheel's `size` must be a positive integer; it is not checked
+against the artifact itself. Repeated wheel records for one artifact filename
+must agree: identical repeats collapse into one record, distinct alternative
+wheel filenames are all kept, and contradictory hashes for the same artifact
+are rejected as ambiguous.
 The virtual root is excluded from the package pins. The project directory is
 copied for testing rather than installed automatically.
 
@@ -644,6 +707,25 @@ only the saved report and never runs tests or posts the result.
 A successful summary exits 0 for every bisect status. Unreadable files and
 invalid reports exit 2.
 
+### Verify the snapshots behind a saved report
+
+Check whether two local files are the snapshots recorded in a saved bisect
+report:
+
+```bash
+python -m depbisect verify-report report.json good.txt bad.txt
+```
+
+The command compares the SHA-256 of each file's bytes with
+`inputs.good_sha256` and `inputs.bad_sha256`, and points out swapped files.
+Add `--json` for the recorded and actual hashes. It doesn't parse or run the
+snapshots, use the network or change any file.
+
+Exit 0 means both files match, 1 means at least one doesn't, and 2 means an
+unreadable file or a missing or invalid hash in the report. A mismatch only
+means that the bytes differ: a comment or line ending is enough, so it doesn't
+show that the pins are different.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`
@@ -685,6 +767,18 @@ OS, Python version and reproducible steps so they can be fixed separately.
 
 Next steps include environment-aware lock resolution, stronger artifact hash
 verification, repeat/flakiness detection, resumable caches and container execution.
+
+### Core benchmarks
+
+Run `python -m demo.benchmark_core` from the checkout for a reproducible,
+offline benchmark of the reducer without creating environments or running
+subprocesses. It uses synthetic snapshots of 16, 64 and 256 changes, a sparse
+two-package interaction and a dense size-threshold failure, with tight and
+ample probe budgets. Each case prints the actual probe count, result status,
+candidate size and median reducer overhead over five runs (total elapsed
+search time minus recorded callback durations). The script checks that the
+probe trace is deterministic, contains no duplicates, stays within budget
+and supports any claimed minimality. Timing is descriptive, not a CI gate.
 
 ### Runtime context in bisect reports
 

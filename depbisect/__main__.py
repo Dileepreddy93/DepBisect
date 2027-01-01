@@ -19,6 +19,7 @@ from .lockfiles import (
 )
 from .runner import ExitCodePolicy, ProbeResult, Runner, inspect_python
 from .summary import summarize
+from .verify import verify_inputs
 from .reports import REPORT_VERSION, envelope
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
@@ -219,6 +220,15 @@ def _runtime(args, selected):
     }
 
 
+def _phase_totals(trials):
+    """Sum only phases reached by actual probes, including measured zeros."""
+    samples = {}
+    for trial in trials:
+        for phase, seconds in trial.phase_seconds.items():
+            samples.setdefault(phase, []).append(seconds)
+    return {phase: math.fsum(values) for phase, values in samples.items()}
+
+
 def _repeated_candidate(attempts, start, repeats=None):
     """Summarize the recorded trials in one complete repeat group."""
     counts = Counter(t.outcome for t in attempts)
@@ -246,7 +256,7 @@ _UV_PROJECTION_NOTE = (
 )
 
 
-def _capture():
+def _capture(excluded=()):
     from importlib.metadata import distributions
     from .core import DIST_NAME, PIN, read_pins
 
@@ -264,9 +274,12 @@ def _capture():
         lines.append(line)
 
     # Apply the same version and duplicate checks as diff before printing any pins.
+    # Exclusions are already canonical package names; absent names match nothing.
     pins = read_pins(Path("installed metadata"), data="\n".join(lines).encode("utf-8"))
+    excluded = set(excluded)
     for name, version in sorted(pins.items()):
-        print(f"{name}=={version}")
+        if name not in excluded:
+            print(f"{name}=={version}")
 
 
 def _probe_one(parser, args, extra):
@@ -329,8 +342,28 @@ def _validate_one(parser, args, extra):
     return 0
 
 
+def _verify_report(parser, args, extra):
+    if extra:
+        parser.error("unexpected test arguments")
+    result = verify_inputs(args.report, args.good, args.bad)
+    matched = all(entry["match"] for entry in result.values())
+    if args.json:
+        print(json.dumps({"status": "MATCH" if matched else "MISMATCH", "inputs": result}, indent=2))
+    else:
+        for side, entry in result.items():
+            print(f"{side}: {'MATCH' if entry['match'] else 'MISMATCH'}")
+            if not entry["match"]:
+                print(f"  recorded {entry['recorded_sha256']}")
+                print(f"  actual   {entry['actual_sha256']}")
+            if entry["matches_other_input"]:
+                print(f"  This file matches the recorded {'bad' if side == 'good' else 'good'} hash.")
+        if not matched:
+            print("A mismatch means the bytes differ. It doesn't show whether the pins differ.")
+    return 0 if matched else 1
+
+
 def _check_wheelhouse(parser, args, extra):
-    from .wheelhouse import inventory
+    from .wheelhouse import inventory, verify_hashes
 
     if extra:
         parser.error("unexpected arguments after --")
@@ -346,7 +379,11 @@ def _check_wheelhouse(parser, args, extra):
     good, _ = _load_cli_snapshot(parser, args.good, good_format)
     bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
     validate_pair(good, bad)
-    report = inventory(good.pins, bad.pins, args.wheelhouse)
+    report = inventory(good.pins, bad.pins, args.wheelhouse,
+                       report_unused=args.report_unused)
+    if args.verify_hashes:
+        report["integrity"] = verify_hashes(report, good, bad, args.wheelhouse)
+        report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -356,7 +393,18 @@ def _check_wheelhouse(parser, args, extra):
             print(f"{entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
         if report["ignored_wheel_filenames"]:
             print(f"Ignored wheel filenames: {len(report['ignored_wheel_filenames'])}")
-    return 1 if report["missing"] else 0
+        if "unused_wheel_filenames" in report:
+            print(f"Unused wheel filenames: {len(report['unused_wheel_filenames'])}")
+            for filename in report["unused_wheel_filenames"]:
+                print(f"  {filename}")
+        if args.verify_hashes:
+            integrity = report["integrity"]
+            print(integrity["note"])
+            for check in integrity["packages"]:
+                print(f"{check['snapshot']}: {check['name']}=={check['version']}: {check['status']}")
+                for artifact in check["artifacts"]:
+                    print(f"  {artifact['status']}: {artifact['filename']!r}")
+    return 1 if report["missing"] or (args.verify_hashes and not report["integrity"]["verified"]) else 0
 
 
 def _check_output(parser, option, target):
@@ -460,6 +508,11 @@ def _run(argv):
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    p = sub.add_parser("verify-report", help="compare local snapshots with the hashes in a saved bisect report")
+    p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    p.add_argument("good", type=Path, help="local file to compare with the recorded known-good hash")
+    p.add_argument("bad", type=Path, help="local file to compare with the recorded known-bad hash")
+    p.add_argument("--json", action="store_true")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", help="known-good flat pins or .lock (uv) snapshot; use - for stdin")
@@ -546,6 +599,11 @@ def _run(argv):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
     p.add_argument("--good-format", choices=INPUT_FORMATS)
     p.add_argument("--bad-format", choices=INPUT_FORMATS)
+    p.add_argument("--verify-hashes", action="store_true",
+                   help="verify local wheel bytes against SHA-256 in two supported uv locks")
+    p.add_argument("--report-unused", "--report-unused-wheels", dest="report_unused",
+                   action="store_true",
+                   help="list valid wheel filenames not required by either snapshot without deleting them")
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
     p = sub.add_parser("validate", help="check one snapshot without executing anything")
@@ -558,7 +616,9 @@ def _run(argv):
         split = argv.index("--")
         extra = argv[split+1:]
         argv = argv[:split]
-    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
+    p = sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
+    p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
+                   help="omit this package from the captured pins (repeatable)")
     args = parser.parse_args(argv)
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
@@ -566,7 +626,7 @@ def _run(argv):
         if extra:
             parser.error("unexpected arguments after --")
         try:
-            _capture()
+            _capture(args.exclude)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         return 0
@@ -577,6 +637,8 @@ def _run(argv):
             return _validate_one(parser, args, extra)
         if args.mode == "normalize":
             return _normalize(parser, args, extra)
+        if args.mode == "verify-report":
+            return _verify_report(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
@@ -674,6 +736,7 @@ def _run(argv):
             "budget": args.budget,
             "probes": len(result.trials),
             "total_probe_seconds": math.fsum(t.duration_seconds for t in result.trials),
+            "total_phase_seconds": _phase_totals(result.trials),
             "outcomes": {outcome: counts[outcome] for outcome in ("PASS", "FAIL", "UNKNOWN")},
             "unknown_reasons": dict(Counter(
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
@@ -724,6 +787,11 @@ def _run(argv):
         if not args.json:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
+            phases = report["summary"]["total_phase_seconds"]
+            if phases:
+                print("Probe time by phase: " + ", ".join(
+                    f"{phase}={seconds:.2f}s" for phase, seconds in phases.items()
+                ))
             if selected:
                 print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
             if deadline is not None:

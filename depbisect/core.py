@@ -26,8 +26,15 @@ def read_pins(path: Path, *, data: bytes | None = None) -> dict[str, str]:
     """Read explicit, platform-specific, flat name==version snapshots."""
     if data is None:
         data = path.read_bytes()
+    bom_offset = 3 if data.startswith(b"\xef\xbb\xbf") else 0
+    try:
+        text = data[bom_offset:].decode("utf-8")
+    except UnicodeDecodeError as exc:
+        offset = bom_offset + exc.start
+        line = len((data[bom_offset:offset].decode("utf-8") + "x").splitlines())
+        raise ValueError(f"{path.name}:{line}: invalid UTF-8 at byte offset {offset}") from None
     result = {}
-    for number, raw in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+    for number, raw in enumerate(text.splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
@@ -182,7 +189,7 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             if deadline is not None and deadline.remaining() <= 0:
                 outcome, reason, reason_code = Outcome.UNKNOWN, "search time budget exhausted", "time_budget_exhausted"
             trials.append(Trial(key, outcome, reason, duration, phase, reason_code,
-                                getattr(observation, "phase_seconds", {})))
+                                dict(getattr(observation, "phase_seconds", {}))))
             outcomes.append(outcome)
             if reason_code == "time_budget_exhausted":
                 if deadline is not None:
