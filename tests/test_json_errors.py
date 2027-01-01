@@ -112,6 +112,11 @@ class JsonErrorTests(unittest.TestCase):
             ("missing argument, summarize", "usage", "required", ["summarize"]),
             ("trailing arguments, summarize", "usage", "unexpected test arguments",
              ["summarize", report, "--", "-q"]),
+            ("missing snapshot, normalize", "path", "missing", ["normalize", self.missing]),
+            ("malformed pin, normalize", "snapshot", "malformed.txt:2: expected an exact",
+             ["normalize", self.malformed]),
+            ("trailing arguments, normalize", "usage", "unexpected test arguments",
+             ["normalize", self.good, "--", "-q"]),
         ]
 
     def test_static_commands_report_invalid_input_as_json(self):
@@ -134,7 +139,8 @@ class JsonErrorTests(unittest.TestCase):
                 self.assertTrue(stderr.endswith(f"error: {report['error']['message']}\n"))
 
     def test_static_commands_keep_valid_output_with_the_flag(self):
-        for argv in (["validate", self.good], ["validate", self.good, "--json"], ["capture"]):
+        for argv in (["validate", self.good], ["validate", self.good, "--json"], ["capture"],
+                     ["normalize", self.good]):
             with self.subTest(command=argv):
                 plain = self.run_main(*argv)
                 self.assertEqual(plain[0], 0)
