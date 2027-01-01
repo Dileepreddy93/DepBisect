@@ -313,7 +313,16 @@ class Runner:
                 ):
                     command[0] = str(test_cwd / command[0])
                 phase = timer.start("test")
-                code = run(command, cwd=test_cwd)
+                try:
+                    code = run(command, cwd=test_cwd)
+                except FileNotFoundError as exc:
+                    # Subprocess startup can also raise ENOENT for a missing cwd.
+                    # Preserve the generic I/O error for that case.
+                    if (exc.filename is not None
+                            and pathlib.Path(os.fsdecode(exc.filename)) == test_cwd):
+                        raise
+                    return ProbeResult(Outcome.UNKNOWN, "test command executable not found",
+                                       phase, "test_command_not_found")
                 outcome, reason, code_name = self.exit_policy.classify(code)
                 return ProbeResult(outcome, reason, phase, code_name)
         except _SearchTimeExpired:

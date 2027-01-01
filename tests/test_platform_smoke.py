@@ -88,5 +88,35 @@ class PlatformSmoke(unittest.TestCase):
             self.assertEqual(original.read_text(encoding="utf-8"), "original")
 
 
+    def test_missing_test_executable_json(self):
+        with tempfile.TemporaryDirectory(prefix="depbisect missing ") as directory:
+            root = Path(directory)
+            project = root / "project"
+            wheelhouse = root / "local wheels"
+            project.mkdir()
+            wheelhouse.mkdir()
+            snapshot = root / "empty pins.txt"
+            snapshot.write_text("", encoding="utf-8")
+            missing = root / "private missing oracle"
+            command = [
+                sys.executable, "-m", "depbisect", "probe", str(snapshot),
+                "--project", str(project), "--wheelhouse", str(wheelhouse),
+                "--execute", "--json", "--timeout", "120",
+                "--test", str(missing),
+            ]
+            result = subprocess.run(
+                command, cwd=Path(__file__).resolve().parents[1],
+                text=True, capture_output=True, timeout=180, check=False,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "UNKNOWN")
+            self.assertEqual(report["phase"], "test")
+            self.assertEqual(report["reason_code"], "test_command_not_found")
+            self.assertEqual(report["reason"], "test command executable not found")
+            self.assertNotIn(str(missing), result.stdout + result.stderr)
+            self.assertNotIn(missing.name, result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
