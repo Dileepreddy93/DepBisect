@@ -551,6 +551,7 @@ def _run(argv):
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
     p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
+    p.add_argument("--json", action="store_true", help="show dependency paths as JSON arrays")
     p = sub.add_parser("probe")
     p.add_argument("snapshot", help="flat pins or uv snapshot to probe once; use - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -631,8 +632,15 @@ def _run(argv):
             if extra:
                 parser.error("unexpected test arguments")
             snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "uv")
-            for path in snapshot.dependency_paths(args.package):
-                print(" -> ".join(path))
+            if args.json:
+                print(json.dumps({
+                    "target": canonical(args.package),
+                    "root": snapshot.root_project,
+                    "paths": list(snapshot.dependency_paths(args.package)),
+                }, indent=2))
+            else:
+                for path in snapshot.dependency_paths(args.package):
+                    print(" -> ".join(path))
             return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
