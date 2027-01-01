@@ -106,8 +106,7 @@ class JsonErrorTests(unittest.TestCase):
             ("missing package, explain", "usage", "required", ["explain", self.good]),
             ("trailing arguments, explain", "usage", "unexpected test arguments",
              ["explain", self.good, "pkg", "--", "-q"]),
-            # summarize reports an unreadable file as a ValueError, so it is not a path error.
-            ("missing report, summarize", "snapshot", "cannot read bisect report", ["summarize", self.missing]),
+            ("missing report, summarize", "path", "cannot read bisect report", ["summarize", self.missing]),
             ("malformed report, summarize", "snapshot", "invalid bisect report", ["summarize", report]),
             ("missing argument, summarize", "usage", "required", ["summarize"]),
             ("trailing arguments, summarize", "usage", "unexpected test arguments",
@@ -136,6 +135,15 @@ class JsonErrorTests(unittest.TestCase):
                 plain = self.run_main(*argv)
                 self.assertEqual(plain[0], 0)
                 self.assertEqual(self.run_main(*self.with_flag(argv)), plain)
+        plain_out, flag_out = self.root / "plain.txt", self.root / "flag.txt"
+        plain = self.run_main("export-pins", str(LOCK), "-o", str(plain_out))
+        self.assertEqual(plain[0], 0)
+        flagged = self.run_main(*self.with_flag(["export-pins", str(LOCK), "-o", str(flag_out)]))
+        self.assertEqual((flagged[0], flagged[1].replace(str(flag_out), str(plain_out)), *flagged[2:]), plain)
+        self.assertEqual(flag_out.read_text(encoding="utf-8"), plain_out.read_text(encoding="utf-8"))
+        explained = self.run_main("explain", str(LOCK), "certifi")
+        self.assertEqual(explained[0], 0)
+        self.assertEqual(self.run_main(*self.with_flag(["explain", str(LOCK), "certifi"])), explained)
 
     def with_flag(self, argv):
         # Right after the command, so the flag never follows "--".

@@ -580,7 +580,10 @@ def _run(argv):
         if args.mode == "summarize":
             if extra:
                 parser.error("unexpected test arguments")
-            print(summarize(args.report))
+            try:
+                print(summarize(args.report))
+            except ValueError as exc:
+                parser.error(str(exc), _PATH if isinstance(exc.__cause__, OSError) else _SNAPSHOT)
             return 0
         good_format = bad_format = args.input_format
         if args.mode == "diff":
