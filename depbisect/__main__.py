@@ -493,7 +493,6 @@ def _run(argv):
     p.add_argument("good", type=Path, help="local file to compare with the recorded known-good hash")
     p.add_argument("bad", type=Path, help="local file to compare with the recorded known-bad hash")
     p.add_argument("--json", action="store_true")
-    _add_json_errors(p)
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", help="known-good flat pins or .lock (uv) snapshot; use - for stdin")
