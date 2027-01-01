@@ -93,7 +93,7 @@ class Normalize(unittest.TestCase):
             "extra": (b"a[x]==1\n", b":1: expected an exact"),
             "version": (b"a==banana\n", b":1: a is not pinned to a valid PEP 440 version"),
             "uv lock": (GOOD_LOCK.read_bytes(), b"expected an exact"),
-            "encoding": (b"a==1\n\xff\n", b"utf-8"),
+            "encoding": (b"a==1\n\xff\n", b":2: invalid UTF-8 at byte offset 5"),
         }
         target = self.root / "out.txt"
         for name, (data, message) in cases.items():
