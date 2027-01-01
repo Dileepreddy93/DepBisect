@@ -781,7 +781,7 @@ run trust-bound workloads.
 python -m unittest discover -s tests -v
 ```
 
-The full test suite and offline demo run on Linux (Python 3.10 and 3.12).
+The full test suite and offline demo run on Linux (Python 3.10, 3.12, and 3.13).
 A separate Windows/macOS smoke matrix on Python 3.12 runs the path and fresh
 venv CLI checks, followed by the same bundled offline bisect using generated
 pure-Python wheels. To reproduce that narrow check locally:

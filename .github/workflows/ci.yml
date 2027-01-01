@@ -10,12 +10,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.12']
+        python-version: ['3.10', '3.12', '3.13']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Verify Python interpreter and uv lock support
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python-version }}
+        run: |
+          python - <<'PY'
+          import os, shutil, sys, venv
+          actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+          expected = os.environ["EXPECTED_PYTHON"]
+          assert actual == expected, f"expected Python {expected}, got {actual}"
+          if sys.version_info >= (3, 11):
+              import tomllib
+              assert hasattr(tomllib, "loads")
+          print(
+              f"Python {sys.version.split()[0]} ready "
+              f"(venv={venv.__name__}, uv_cli={shutil.which('uv') or 'not-installed'})"
+          )
+          PY
       - run: python -m unittest discover -s tests -v
       - run: python demo/make_wheels.py
       - run: python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
