@@ -1,3 +1,4 @@
+from collections import deque
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,60 @@ from depbisect.runner import Runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_invalid_constructor_arguments_fail_before_probe_setup(self):
+        valid_command = ["python", "test.py"]
+        cases = [
+            (command, 10, "command") for command in (
+                [], (), None, "", "python test.py", b"python", ["", "test.py"],
+                ["python", None], ["python", 1], ["py\0thon"],
+                ["python", "test\0.py"], ["python", b"test\0.py"],
+                {"python": "test.py"}, {"python", "test.py"},
+            )
+        ] + [
+            (valid_command, timeout, "timeout") for timeout in (
+                True, False, 0, -1, float("nan"), float("inf"), -float("inf"),
+                None, "10", 10 ** 1000,
+            )
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("depbisect.runner.tempfile.TemporaryDirectory") as allocate, \
+                    patch("depbisect.runner.copy_project") as copy, \
+                    patch("depbisect.runner.venv.EnvBuilder.create") as create:
+                for command, timeout, message in cases:
+                    with self.subTest(command=command, timeout=timeout):
+                        with self.assertRaisesRegex(ValueError, message):
+                            Runner({}, Path(tmp), None, command, timeout)
+                allocate.assert_not_called()
+                copy.assert_not_called()
+                create.assert_not_called()
+
+    def test_constructor_preserves_valid_multi_argument_command(self):
+        class Argv:
+            def __init__(self, values):
+                self.values = values
+
+            def __len__(self):
+                return len(self.values)
+
+            def __getitem__(self, index):
+                return self.values[index]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            for command in (["python", "test.py", "--flag", ""],
+                            ("python", Path("test.py"), "--flag", ""),
+                            deque(["python", "test.py", "--flag", ""]),
+                            Argv(["python", "test.py", "--flag", ""])):
+                with self.subTest(command=command):
+                    runner = Runner({}, project, None, command, 1.5)
+                    with patch("depbisect.runner.venv.EnvBuilder.create"), \
+                            patch("depbisect.runner.subprocess.run",
+                                  return_value=CompletedProcess([], 0)) as run:
+                        result = runner(())
+                    self.assertEqual(result, (Outcome.PASS, "test exit 0"))
+                    self.assertEqual(run.call_args.args[0][1:], list(command)[1:])
+                    self.assertEqual(run.call_args.kwargs["timeout"], 1.5)
+
     def test_only_the_selected_nested_wheelhouse_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
