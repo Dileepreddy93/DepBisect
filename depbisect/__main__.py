@@ -9,6 +9,7 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
+from .compare import compare_reports
 from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
@@ -369,6 +370,75 @@ def _verify_report(parser, args, extra):
     return 0 if matched else 1
 
 
+def _verdict(field):
+    return "match" if field["match"] else "differs"
+
+
+def _outcome_totals(counts):
+    return ", ".join(f"{outcome}={counts[outcome]}" for outcome in ("PASS", "FAIL", "UNKNOWN"))
+
+
+def _change_text(changes):
+    return ", ".join(
+        f"{change['name']} {change['before'] or '(absent)'} -> {change['after'] or '(absent)'}"
+        for change in changes
+    ) or "(none)"
+
+
+def _compare_text(report):
+    fields = report["fields"]
+    lines = [
+        f"Status: {fields['status']['left']} -> {fields['status']['right']} "
+        f"({_verdict(fields['status'])})",
+        "Candidate changes: "
+        f"{len(fields['candidate_changes']['left'])} -> "
+        f"{len(fields['candidate_changes']['right'])} ({_verdict(fields['candidate_changes'])})",
+    ]
+    if not fields["candidate_changes"]["match"]:
+        for side in ("left", "right"):
+            lines.append(f"  {side}: {_change_text(fields['candidate_changes'][side])}")
+    lines.append(f"Attempts: {fields['attempts']['left']} -> {fields['attempts']['right']} "
+                 f"({_verdict(fields['attempts'])})")
+    lines.append(f"Outcomes: {_outcome_totals(fields['outcomes']['left'])} -> "
+                 f"{_outcome_totals(fields['outcomes']['right'])} ({_verdict(fields['outcomes'])})")
+    inputs = fields["inputs"]
+    if inputs["match"]:
+        lines.append("Inputs: same recorded snapshot hashes")
+    else:
+        lines.append("Inputs: differs")
+        for side in ("good", "bad"):
+            if inputs["left"][side] != inputs["right"][side]:
+                lines.append(f"  {side}_sha256: {inputs['left'][side]} -> {inputs['right'][side]}")
+        if inputs["swapped"]:
+            lines.append("  Both reports record the same snapshots in swapped good/bad order.")
+    runtime = fields["runtime"]
+    if runtime["match"]:
+        lines.append("Runtime: same recorded metadata")
+    else:
+        lines.append("Runtime: differs")
+        for key, values in runtime["differences"].items():
+            lines.append(f"  {key}: {values[0]} -> {values[1]}")
+    if "warning" in report:
+        lines.append(f"Warning: {report['warning']}")
+    if report["status"] == "MATCH":
+        lines.append("The reports record the same status, candidate changes, attempts, inputs and runtime.")
+    else:
+        lines.append("The reports are not equivalent; see the fields marked differs.")
+    return "\n".join(lines)
+
+
+def _compare_reports(parser, args, extra):
+    """Compare two saved bisect reports without parsing snapshots or running probes."""
+    if extra:
+        parser.error("unexpected test arguments")
+    report = compare_reports(args.left, args.right)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(_compare_text(report))
+    return 0 if report["status"] == "MATCH" else 1
+
+
 def _check_wheelhouse(parser, args, extra):
     from .wheelhouse import inventory, verify_hashes
 
@@ -491,6 +561,11 @@ def _run(argv):
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
     p.add_argument("good", type=Path, help="local file to compare with the recorded known-good hash")
     p.add_argument("bad", type=Path, help="local file to compare with the recorded known-bad hash")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("compare-reports",
+                       help="compare status, candidates, attempts, inputs and runtime of two saved bisect reports")
+    p.add_argument("left", type=Path, help="JSON file from bisect --json or --save-report (plain or versioned)")
+    p.add_argument("right", type=Path, help="second report file of the same kind")
     p.add_argument("--json", action="store_true")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
@@ -621,6 +696,8 @@ def _run(argv):
             return _validate_one(parser, args, extra)
         if args.mode == "verify-report":
             return _verify_report(parser, args, extra)
+        if args.mode == "compare-reports":
+            return _compare_reports(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")

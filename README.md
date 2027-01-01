@@ -764,6 +764,30 @@ unreadable file or a missing or invalid hash in the report. A mismatch only
 means that the bytes differ: a comment or line ending is enough, so it doesn't
 show that the pins are different.
 
+### Compare two saved reports
+
+Compare the evidence in two saved bisect reports, for example before and after
+a change to the test command:
+
+```bash
+python -m depbisect compare-reports first.json second.json
+```
+
+The command compares the result status, the candidate changes, the attempt
+counts and outcome totals, the recorded snapshot hashes and the runtime
+metadata (`depbisect_version`, `python_version`, `python_implementation`, `os`,
+`architecture`, `index_mode` and any recorded exit-code sets). When the
+recorded snapshot hashes differ, it warns that matching fields do not show
+equivalent behavior instead of claiming the runs agree, and it points out
+reports whose good and bad snapshots are swapped. Plain and
+`--report-version 1` reports are both accepted, including files written by
+`--save-report`. It reads only the two files: it parses no snapshots, runs no
+probes and changes nothing.
+
+Exit 0 means every compared field matches, 1 means at least one field differs,
+and 2 means an unreadable file, a report that is not a bisect report, or extra
+arguments. Add `--json` for the same comparison as a machine-readable object.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`

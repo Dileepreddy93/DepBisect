@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add `compare-reports LEFT RIGHT` to compare the status, candidate changes,
+  attempt counts, recorded snapshot hashes and runtime metadata of two saved
+  bisect reports without running probes. Plain and version 1 reports are
+  accepted, and differing recorded inputs are reported as a warning rather than
+  as equivalent behavior.
+
 - Add `bisect --scan-masked` to explore intermediate failures when the
   selected update passes, reporting incomplete subset evidence (#129).
 
