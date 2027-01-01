@@ -519,14 +519,16 @@ For automation, read `phase` and `reason_code` at the top level of
 `probe --json` or on each `trials[]` entry in `bisect --json`. The phase
 identifies where that attempt ended. For example, an install timeout gives
 `"phase": "install"` and `"reason_code": "timeout"` with outcome `UNKNOWN`.
-The human-readable `reason` and the repeated-candidate summaries are unchanged.
+The human-readable `reason` describes each result. A missing test executable
+returns `UNKNOWN` with `test_command_not_found`; the message never includes
+the executable path or raw exception details.
 
 | Phase | Reason codes |
 | --- | --- |
 | `setup` | Project copy or environment creation errors use the shared codes below. |
 | `install` | `install_failed` |
 | `dependency_check` | `inconsistent_dependencies` |
-| `test` | `test_passed`, `test_failed`, `unexpected_exit` |
+| `test` | `test_passed`, `test_failed`, `unexpected_exit`, `test_command_not_found` |
 
 Any phase can also report `timeout`, `os_error` or `subprocess_error` without
 including the command, its output or exception details. Custom Python probes
