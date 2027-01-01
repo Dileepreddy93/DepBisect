@@ -292,6 +292,27 @@ A measured zero is included, while a phase no probe reached is absent.
 The phase totals exclude cleanup and other probe overhead, so their sum can
 be less than `summary.total_probe_seconds`.
 
+### Normalize flat pins
+
+Two flat snapshots with the same pins can still differ in order, comments,
+name spelling or line endings. `normalize` writes them in one form:
+
+```bash
+python -m depbisect normalize requirements.txt
+python -m depbisect normalize requirements.txt --output pins.txt
+```
+
+The output has one pin per line, sorted by canonical package name, in UTF-8
+with LF line endings and without comments. Versions stay as they are written
+in the input, so `1.0` does not become `1.0.0`. The same pins always give the
+same bytes, and normalizing the output again changes nothing.
+
+Without `--output` the pins go to stdout. With it they go to a new file in an
+existing directory, and the printed SHA-256 covers its exact bytes. Malformed
+pins, duplicate packages and existing destinations produce exit code 2 and no
+output. The command works offline and runs no probes. For a uv lock, use
+[`export-pins`](#native-uvlock-support-v02) instead.
+
 ### Check one snapshot first
 
 Use `validate` to check that a snapshot is supported before you start a bisect.
