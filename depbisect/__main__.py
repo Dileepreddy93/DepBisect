@@ -457,10 +457,13 @@ def _check_wheelhouse(parser, args, extra):
     bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
     validate_pair(good, bad)
     report = inventory(good.pins, bad.pins, args.wheelhouse,
-                       report_unused=args.report_unused)
+                       report_unused=args.report_unused, check_tags=args.check_tags)
     if args.verify_hashes:
         report["integrity"] = verify_hashes(report, good, bad, args.wheelhouse)
-        report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
+        if args.check_tags:
+            report["note"] = "Checked filename tags for the running Python and locked SHA-256 digests."
+        else:
+            report["note"] = "Filename inventory with locked SHA-256 byte checks; see integrity for results."
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -468,6 +471,8 @@ def _check_wheelhouse(parser, args, extra):
         print(f"Required: {len(report['required'])}; missing: {len(report['missing'])}")
         for entry in report["missing"]:
             print(f"{entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
+        for entry in report.get("incompatible", []):
+            print(f"Incompatible: {entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
         if report["ignored_wheel_filenames"]:
             print(f"Ignored wheel filenames: {len(report['ignored_wheel_filenames'])}")
         if "unused_wheel_filenames" in report:
@@ -481,7 +486,9 @@ def _check_wheelhouse(parser, args, extra):
                 print(f"{check['snapshot']}: {check['name']}=={check['version']}: {check['status']}")
                 for artifact in check["artifacts"]:
                     print(f"  {artifact['status']}: {artifact['filename']!r}")
-    return 1 if report["missing"] or (args.verify_hashes and not report["integrity"]["verified"]) else 0
+    if report["missing"] or report.get("incompatible"):
+        return 1
+    return 1 if args.verify_hashes and not report["integrity"]["verified"] else 0
 
 
 def _check_output(parser, option, target):
@@ -684,6 +691,8 @@ def _run(argv):
     p.add_argument("good", help="known-good snapshot; use - for stdin")
     p.add_argument("bad", help="known-bad snapshot; use - for stdin")
     p.add_argument("--wheelhouse", type=Path, required=True)
+    p.add_argument("--check-tags", action="store_true",
+                   help="require a wheel with compatible filename tags for the running Python")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
     p.add_argument("--good-format", choices=INPUT_FORMATS)
     p.add_argument("--bad-format", choices=INPUT_FORMATS)

@@ -230,6 +230,17 @@ compatibility, artifact integrity, or a successful install. Exit 0 means
 all required names/versions have matching filenames, 1 means missing
 pairs, and 2 means invalid input.
 
+Add `--check-tags` to require at least one wheel per pin whose interpreter,
+ABI and platform tags match the Python running DepBisect. To check a specific
+trusted environment, run its `python -m depbisect check-wheelhouse good.txt
+bad.txt --wheelhouse ./wheels --check-tags`. A compressed tag such as
+`py2.py3-none-any` matches if any of its alternatives is supported.
+
+With this option, exit 1 also covers pins with only incompatible wheels.
+JSON keeps all matching filenames in `wheels`, adds `compatible_wheels` per
+pin and lists `incompatible` pins separately from `missing` pins. Tag checks
+do not inspect wheel contents or verify that installation will succeed.
+
 Add `--report-unused` to list valid wheel filenames that neither snapshot
 requires, such as stale artifacts left in the local wheelhouse:
 
@@ -261,8 +272,9 @@ a failure even if another alternative matches. The `integrity` JSON field
 contains per-snapshot package and artifact statuses (`MATCH`, `MISSING`,
 `MISMATCH`), expected digests, and actual digests for checked files. The exit
 code is 1 for missing required artifacts or mismatched bytes, 2 for input/read
-errors, and 0 when every package passes. Without `--verify-hashes`, the
-filename-only behavior and JSON schema are unchanged. This is a static
+errors, and 0 when every package passes. With both `--check-tags` and
+`--verify-hashes`, either check can cause exit 1. With none of these options,
+the default filename-only behavior and JSON schema are unchanged. This is a static
 comparison to the supplied locks, not proof of wheel compatibility, lock
 authenticity, or successful installation. No wheels are downloaded, extracted,
 installed or executed.
