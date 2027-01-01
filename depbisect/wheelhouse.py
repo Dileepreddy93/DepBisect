@@ -4,7 +4,7 @@ import os
 import stat
 
 
-def inventory(good, bad, directory, *, check_tags=False):
+def inventory(good, bad, directory, report_unused=False, *, check_tags=False):
     """Return required pin records and their matching wheel filenames."""
     from .core import canonical
     try:
@@ -50,12 +50,18 @@ def inventory(good, bad, directory, *, check_tags=False):
             item["compatible_wheels"] = compatible.get(key, [])
         entries.append(item)
     missing = [entry for entry in entries if not entry["wheels"]]
-    report = {"required": entries, "missing": missing, "ignored_wheel_filenames": ignored,
+    result = {"required": entries, "missing": missing, "ignored_wheel_filenames": ignored,
               "note": "Wheel filename presence only; compatibility and integrity have not been verified."}
     if check_tags:
-        report["incompatible"] = [entry for entry in entries if entry["wheels"] and not entry["compatible_wheels"]]
-        report["note"] = "Checked filename tags for the running Python only. Wheel contents and integrity are unverified."
-    return report
+        result["incompatible"] = [entry for entry in entries if entry["wheels"] and not entry["compatible_wheels"]]
+        result["note"] = "Checked filename tags for the running Python only. Wheel contents and integrity are unverified."
+    if report_unused:
+        # Valid wheel filenames that neither snapshot requires. Read-only:
+        # these stale artifacts are reported, never modified or deleted.
+        result["unused_wheel_filenames"] = sorted(
+            filename for key, filenames in found.items() if key not in required
+            for filename in filenames)
+    return result
 
 
 def _wheel_sha256(path):
