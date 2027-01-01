@@ -457,7 +457,7 @@ def _report_options(parser, *, save=False):
         parser.add_argument("--save-report", type=Path, metavar="FILE",
                             help="save the JSON run report to a new file without changing stdout")
     parser.add_argument("--report-version", type=int, choices=(REPORT_VERSION,),
-                        help="wrap --json output in the selected report format version")
+                        help="wrap --json output and any --save-report file in the selected report format version")
 
 
 def _emit_report(args, payload):
@@ -602,8 +602,10 @@ def _run(argv):
     args = parser.parse_args(argv)
     if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
         parser.error("--edges cannot be combined with --detailed or --pep440")
-    if getattr(args, "report_version", None) is not None and not args.json:
-        parser.error("--report-version requires --json")
+    # Without a JSON destination the version would have nothing to describe.
+    if (getattr(args, "report_version", None) is not None and not args.json
+            and getattr(args, "save_report", None) is None):
+        parser.error("--report-version requires --json or --save-report")
     if args.mode == "capture":
         if extra:
             parser.error("unexpected arguments after --")

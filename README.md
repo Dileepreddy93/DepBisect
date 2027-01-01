@@ -79,8 +79,9 @@ It is not a dependency resolver, vulnerability scanner or security sandbox.
 
 Add `--save-report run.json` to `probe` or `bisect` before `--test` to keep a
 JSON artifact alongside the normal terminal output. The file contains the
-same evidence as `--json`, including failed or inconclusive runs. With
-`--json --report-version 1` it contains the same versioned envelope as stdout.
+same evidence as `--json`, including failed or inconclusive runs. Add
+`--report-version 1` to save the versioned envelope instead of the plain payload,
+with or without `--json`; combined with `--json` the file matches stdout.
 Progress stays on stderr and the run keeps its exit status.
 
 Choose a new file in an existing directory, separate from `--write-candidate`.
@@ -101,7 +102,9 @@ Every version 1 result has the envelope `{"schema_version": 1, "mode": "diff",
 "report": [...]}`. The `mode` is `diff`, `probe`, or `bisect`, and `report`
 contains the corresponding legacy JSON payload (a list for diff, an object
 for probe and bisect). The version is an integer independent of the package
-version. Requesting an unsupported version or omitting `--json` is an input
+version. `--report-version` needs a JSON destination: `--json` for stdout, or
+`--save-report FILE` on `probe` and `bisect` to keep the terminal readable.
+Requesting an unsupported version, or neither destination, is an input
 error. Invalid-input output requested via `--json-errors` retains its separate,
 existing error shape; it is not a result report. Forwarded test arguments after
 `--` are not interpreted as DepBisect options. Exit statuses are unchanged.
