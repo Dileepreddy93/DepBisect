@@ -429,7 +429,8 @@ is explicitly provided; the `--execute` opt-in remains required.
 
 ### Errors as JSON
 
-Add `--json-errors` to `diff`, `probe` or `bisect` when a script reads the
+Add `--json-errors` to any subcommand (`diff`, `probe`, `bisect`, `check-wheelhouse`,
+`validate`, `capture`, `export-pins`, `explain` or `summarize`) when a script reads the
 output. Invalid input is then reported as one JSON object on stdout instead of
 the usage text on stderr:
 

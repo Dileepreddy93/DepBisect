@@ -442,6 +442,7 @@ def _run(argv):
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    _add_json_errors(p)
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", help="known-good flat pins or .lock (uv) snapshot; use - for stdin")
@@ -493,9 +494,11 @@ def _run(argv):
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
     p.add_argument("snapshot", help="uv lock to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    _add_json_errors(p)
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
     p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
+    _add_json_errors(p)
     p = sub.add_parser("probe")
     p.add_argument("snapshot", help="flat pins or uv snapshot to probe once; use - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -533,12 +536,14 @@ def _run(argv):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
+    _add_json_errors(p)
     extra = []
     if "--" in argv:
         split = argv.index("--")
         extra = argv[split+1:]
         argv = argv[:split]
-    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
+    p = sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
+    _add_json_errors(p)
     args = parser.parse_args(argv)
     if getattr(args, "report_version", None) is not None and not args.json:
         parser.error("--report-version requires --json")
@@ -548,7 +553,7 @@ def _run(argv):
         try:
             _capture()
         except (OSError, ValueError) as exc:
-            parser.error(str(exc))
+            parser.error(str(exc), _PATH if isinstance(exc, OSError) else _SNAPSHOT)
         return 0
     try:
         if args.mode == "check-wheelhouse":
