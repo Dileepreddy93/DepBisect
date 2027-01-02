@@ -10,7 +10,7 @@ from time import monotonic
 from collections import Counter
 from . import __version__
 from .compare import compare_reports
-from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .core import DIST_NAME, Outcome, SearchDeadline, Trial, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
     _decode_snapshot,
@@ -180,7 +180,7 @@ def _validate_execution_args(parser, args):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
     elif invalid_timeout:
         parser.error("timeout must be a finite number > 0")
-    if args.mode == "bisect" and args.repeats < 1:
+    if args.repeats < 1:
         parser.error("repeats must be a positive integer")
     if args.mode == "bisect" and args.time_budget is not None and (
         not math.isfinite(args.time_budget) or args.time_budget <= 0
@@ -192,13 +192,16 @@ def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
     if args.exclude_dir:
         options["exclude_dirs"] = args.exclude_dir
+    if args.temp_root is not None:
+        options["temp_root"] = args.temp_root
     if args.pass_codes is not None or args.fail_codes is not None:
         options["exit_policy"] = _exit_policy(args)
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
         try:
-            info, selected = inspect_python(options["python"], args.timeout)
+            info, selected = inspect_python(options["python"], args.timeout,
+                                            temp_root=args.temp_root)
         except ValueError as exc:
             parser.error(str(exc), _PATH)
     if bad is None:
@@ -294,28 +297,75 @@ def _probe_one(parser, args, extra):
     snapshot, digest = _load_cli_snapshot(parser, args.snapshot, args.input_format)
     _validate_execution_args(parser, args)
     runner, selected = _prepare_runner(parser, args, extra, snapshot)
-    started = monotonic()
-    observation = runner(())
-    outcome, reason = observation
-    duration = monotonic() - started
-    report = {
-        "status": outcome.value,
-        "reason": reason,
-        "phase": getattr(observation, "phase", None),
-        "reason_code": getattr(observation, "reason_code", None),
-        "probes": 1,
-        "duration_seconds": duration,
-        "phase_seconds": getattr(observation, "phase_seconds", {}),
-        "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
-    }
+    trials = []
+    for _ in range(args.repeats):
+        started = monotonic()
+        observation = runner(())
+        outcome, reason = observation
+        duration = monotonic() - started
+        trials.append(Trial(
+            (),
+            outcome,
+            reason,
+            duration,
+            getattr(observation, "phase", None),
+            getattr(observation, "reason_code", None),
+            dict(getattr(observation, "phase_seconds", {})),
+        ))
+    if args.repeats == 1:
+        trial = trials[0]
+        outcome = trial.outcome
+        report = {
+            "status": outcome.value,
+            "reason": trial.reason,
+            "phase": trial.phase,
+            "reason_code": trial.reason_code,
+            "probes": 1,
+            "duration_seconds": trial.duration_seconds,
+            "phase_seconds": trial.phase_seconds,
+            "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
+        }
+    else:
+        aggregate = _repeated_candidate(trials, 0, args.repeats)
+        outcome = Outcome(aggregate["outcome"])
+        report = {
+            "status": outcome.value,
+            "reason": aggregate["reason"],
+            "phase": None,
+            "reason_code": None,
+            "probes": aggregate["attempts"],
+            "duration_seconds": aggregate["total_probe_seconds"],
+            "phase_seconds": _phase_totals(trials),
+            "repeats": args.repeats,
+            "outcomes": aggregate["outcomes"],
+            "trials": [
+                {
+                    "outcome": trial.outcome.value,
+                    "reason": trial.reason,
+                    "phase": trial.phase,
+                    "reason_code": trial.reason_code,
+                    "duration_seconds": trial.duration_seconds,
+                    "phase_seconds": trial.phase_seconds,
+                }
+                for trial in trials
+            ],
+            "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
+        }
     if snapshot.format == "uv":
         report["reproducibility_note"] = _UV_PROJECTION_NOTE
     if args.json or args.save_report is not None:
         report["runtime"] = _runtime(args, selected)
         _emit_report(args, report)
     if not args.json:
-        print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
-        print(f"Reason: {reason}")
+        print(f"Status: {outcome.value} | probes: {report['probes']} | probe time: {report['duration_seconds']:.2f}s")
+        print(f"Reason: {report['reason']}")
+        if args.repeats > 1:
+            print(
+                f"Repeats: {args.repeats}; outcomes: "
+                + ", ".join(f"{name}={report['outcomes'][name]}" for name in ("PASS", "FAIL", "UNKNOWN"))
+            )
+            for trial in trials:
+                print(f"  {trial.outcome.value:7} {trial.reason} ({trial.duration_seconds:.2f}s)")
         if selected:
             print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
         if "reproducibility_note" in report:
@@ -592,6 +642,7 @@ def _run(argv):
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
+    _add_json_errors(p)
     p = sub.add_parser("verify-report", help="compare local snapshots with the hashes in a saved bisect report")
     p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
     p.add_argument("good", type=Path, help="local file to compare with the recorded known-good hash")
@@ -631,6 +682,8 @@ def _run(argv):
                            help="run the test in this relative directory of the copied project")
             p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                            help="skip this project-relative directory when copying (repeatable)")
+            p.add_argument("--temp-root", type=Path, metavar="DIR",
+                           help="existing writable directory for disposable probe directories")
             p.add_argument("--python", type=Path, metavar="PATH",
                            help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
@@ -658,16 +711,19 @@ def _run(argv):
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
     p.add_argument("snapshot", help="uv lock to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    _add_json_errors(p)
     p = sub.add_parser("normalize", help="write flat pins sorted by canonical name without running probes")
     p.add_argument("snapshot", help="flat snapshot to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, metavar="FILE",
                    help="new flat snapshot file (default: write the pins to stdout)")
+    _add_json_errors(p)
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
     p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
     p.add_argument("--json", action="store_true", help="show dependency paths as JSON arrays")
+    _add_json_errors(p)
     p = sub.add_parser("probe")
-    p.add_argument("snapshot", help="flat pins or uv snapshot to probe once; use - for stdin")
+    p.add_argument("snapshot", help="flat pins or uv snapshot to probe; use - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
@@ -678,11 +734,15 @@ def _run(argv):
                    help="run the test in this relative directory of the copied project")
     p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                    help="skip this project-relative directory when copying (repeatable)")
+    p.add_argument("--temp-root", type=Path, metavar="DIR",
+                   help="existing writable directory for disposable probe directories")
     p.add_argument("--python", type=Path, metavar="PATH",
                    help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
+    p.add_argument("--repeats", type=int, default=1,
+                   help="run the snapshot N times in fresh environments; mixed/UNKNOWN results are UNKNOWN (default: 1)")
     p.add_argument("--timeout", type=float, default=120)
     _add_exit_options(p)
     p.add_argument("--test", nargs="+", required=True,
@@ -708,6 +768,7 @@ def _run(argv):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
+    _add_json_errors(p)
     extra = []
     if "--" in argv:
         split = argv.index("--")
@@ -716,6 +777,7 @@ def _run(argv):
     p = sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     p.add_argument("--exclude", action="append", default=[], type=_package_name, metavar="NAME",
                    help="omit this package from the captured pins (repeatable)")
+    _add_json_errors(p)
     args = parser.parse_args(argv)
     if args.mode == "diff" and args.edges and (args.detailed or args.pep440):
         parser.error("--edges cannot be combined with --detailed or --pep440")
@@ -729,7 +791,7 @@ def _run(argv):
         try:
             _capture(args.exclude)
         except (OSError, ValueError) as exc:
-            parser.error(str(exc))
+            parser.error(str(exc), _PATH if isinstance(exc, OSError) else _SNAPSHOT)
         return 0
     try:
         if args.mode == "check-wheelhouse":
@@ -769,7 +831,10 @@ def _run(argv):
         if args.mode == "summarize":
             if extra:
                 parser.error("unexpected test arguments")
-            print(summarize(args.report))
+            try:
+                print(summarize(args.report))
+            except ValueError as exc:
+                parser.error(str(exc), _PATH if isinstance(exc.__cause__, OSError) else _SNAPSHOT)
             return 0
         good_format = bad_format = args.input_format
         if args.mode == "diff":
