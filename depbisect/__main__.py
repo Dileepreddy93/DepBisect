@@ -192,13 +192,16 @@ def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
     if args.exclude_dir:
         options["exclude_dirs"] = args.exclude_dir
+    if args.temp_root is not None:
+        options["temp_root"] = args.temp_root
     if args.pass_codes is not None or args.fail_codes is not None:
         options["exit_policy"] = _exit_policy(args)
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
         try:
-            info, selected = inspect_python(options["python"], args.timeout)
+            info, selected = inspect_python(options["python"], args.timeout,
+                                            temp_root=args.temp_root)
         except ValueError as exc:
             parser.error(str(exc), _PATH)
     if bad is None:
@@ -632,6 +635,8 @@ def _run(argv):
                            help="run the test in this relative directory of the copied project")
             p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                            help="skip this project-relative directory when copying (repeatable)")
+            p.add_argument("--temp-root", type=Path, metavar="DIR",
+                           help="existing writable directory for disposable probe directories")
             p.add_argument("--python", type=Path, metavar="PATH",
                            help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
@@ -682,6 +687,8 @@ def _run(argv):
                    help="run the test in this relative directory of the copied project")
     p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                    help="skip this project-relative directory when copying (repeatable)")
+    p.add_argument("--temp-root", type=Path, metavar="DIR",
+                   help="existing writable directory for disposable probe directories")
     p.add_argument("--python", type=Path, metavar="PATH",
                    help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
